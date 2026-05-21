@@ -69,7 +69,7 @@
             width: 20px;
             height: 20px;
             border-radius: 50%;
-            transition: background-color 0.3s ease, transform 0.3s ease;
+            transition: background-color 0.3s ease;
         }
 
         .player-dot.p1 { background-color: var(--p1-color); box-shadow: 0 0 10px var(--p1-color); }
@@ -95,13 +95,6 @@
             gap: 8px;
             cursor: pointer;
             border-radius: 8px;
-            transition: background-color 0.2s;
-        }
-
-        @media (hover: hover) {
-            .column-btn:hover {
-                background-color: rgba(255, 255, 255, 0.03);
-            }
         }
 
         .slot {
@@ -109,8 +102,20 @@
             border-radius: 50%;
             aspect-ratio: 1;
             position: relative;
-            overflow: hidden;
+            /* Permite ver la ficha cuando entra por arriba del slot */
+            overflow: visible; 
             box-shadow: inset 0 4px 6px rgba(0,0,0,0.6);
+        }
+
+        /* Máscara para que la ficha parezca que encaja por detrás del panel */
+        .slot::after {
+            content: '';
+            position: absolute;
+            top: -1px; left: -1px; right: -1px; bottom: -1px;
+            border: 2px solid var(--board-color);
+            border-radius: 50%;
+            z-index: 3;
+            pointer-events: none;
         }
 
         .piece {
@@ -120,8 +125,10 @@
             position: absolute;
             top: 0;
             left: 0;
-            transform: translateY(-100%);
-            animation: drop 0.4s cubic-bezier(0.25, 1, 0.5, 1) forwards;
+            z-index: 1;
+            will-change: transform;
+            /* Forzamos que empiece la animación desde fuera de la pantalla (-100 vh/vmax) */
+            animation: dropFromTop 0.5s cubic-bezier(0.25, 1, 0.5, 1) forwards;
         }
 
         .piece.p1 {
@@ -137,15 +144,28 @@
         .piece.winner-piece {
             animation: pulse 0.8s infinite alternate;
             border: 3px solid #fff;
+            z-index: 4;
         }
 
-        @keyframes drop {
-            to { transform: translateY(0); }
+        /* Animación corregida: Viene desde el extremo superior físico de la pantalla y rebota */
+        @keyframes dropFromTop {
+            0% {
+                transform: translateY(-100vmax);
+            }
+            80% {
+                transform: translateY(0);
+            }
+            90% {
+                transform: translateY(-12px); /* Pequeño rebote */
+            }
+            100% {
+                transform: translateY(0);
+            }
         }
 
         @keyframes pulse {
             0% { transform: scale(1); filter: brightness(1); }
-            100% { transform: scale(0.9); filter: brightness(1.3); }
+            100% { transform: scale(0.93); filter: brightness(1.3); }
         }
 
         footer {
@@ -229,6 +249,7 @@
         let boardState = [];
         let currentPlayer = 1; 
         let gameActive = true;
+        let isAnimating = false; // Bloqueo para evitar toques durante la animación de caída
 
         const boardEl = document.getElementById('board');
         const turnDot = document.getElementById('turnDot');
@@ -238,7 +259,6 @@
         const overlayText = document.getElementById('overlayText');
         const overlayResetBtn = document.getElementById('overlayResetBtn');
 
-        // Audio sintetizado (Web Audio API) para no depender de archivos externos
         const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
         
         function playSound(type) {
@@ -250,19 +270,19 @@
 
             if (type === 'drop') {
                 osc.type = 'sine';
-                osc.frequency.setValueAtTime(300, audioCtx.currentTime);
-                osc.frequency.exponentialRampToValueAtTime(100, audioCtx.currentTime + 0.3);
-                gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
-                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
-                osc.start(); osc.stop(audioCtx.currentTime + 0.3);
+                osc.frequency.setValueAtTime(280, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(100, audioCtx.currentTime + 0.35);
+                gain.gain.setValueAtTime(0.25, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.35);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.35);
             } else if (type === 'win') {
                 osc.type = 'triangle';
-                osc.frequency.setValueAtTime(400, audioCtx.currentTime);
-                osc.frequency.setValueAtTime(600, audioCtx.currentTime + 0.1);
-                osc.frequency.setValueAtTime(900, audioCtx.currentTime + 0.2);
+                osc.frequency.setValueAtTime(440, audioCtx.currentTime);
+                osc.frequency.setValueAtTime(554, audioCtx.currentTime + 0.1);
+                osc.frequency.setValueAtTime(659, audioCtx.currentTime + 0.2);
                 gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
-                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.4);
-                osc.start(); osc.stop(audioCtx.currentTime + 0.4);
+                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.5);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.5);
             }
         }
 
@@ -270,17 +290,16 @@
             boardState = Array(COLS).fill(null).map(() => Array(ROWS).fill(0));
             currentPlayer = 1;
             gameActive = true;
+            isAnimating = false;
             boardEl.innerHTML = '';
             overlay.style.display = 'none';
             updateUI();
 
-            // Crear columnas táctiles
             for (let c = 0; c < COLS; c++) {
                 const colBtn = document.createElement('div');
                 colBtn.className = 'column-btn';
                 colBtn.dataset.col = c;
                 
-                // Evento adaptado a móvil para evitar lags de click
                 colBtn.addEventListener('pointerdown', (e) => {
                     e.preventDefault();
                     makeMove(c);
@@ -297,9 +316,8 @@
         }
 
         function makeMove(col) {
-            if (!gameActive) return;
+            if (!gameActive || isAnimating) return;
 
-            // Encontrar la primera fila libre desde abajo (index 5 a 0)
             let row = -1;
             for (let r = ROWS - 1; r >= 0; r--) {
                 if (boardState[col][r] === 0) {
@@ -308,38 +326,40 @@
                 }
             }
 
-            if (row === -1) return; // Columna llena
+            if (row === -1) return; 
 
-            // Actualizar estado lógico
+            isAnimating = true; 
             boardState[col][row] = currentPlayer;
             playSound('drop');
 
-            // Renderizar ficha en el DOM
+            // Insertamos la pieza directamente dentro de su slot correspondiente
             const slot = document.getElementById(`slot-${col}-${row}`);
             const piece = document.createElement('div');
             piece.className = `piece p${currentPlayer}`;
             slot.appendChild(piece);
 
-            // Verificar si hay victoria
-            const winningPieces = checkWin(col, row);
-            if (winningPieces) {
-                gameActive = false;
-                playSound('win');
-                highlightWinningPieces(winningPieces);
-                setTimeout(() => showEndGame(`¡Jugador ${currentPlayer} Gana!`), 600);
-                return;
-            }
+            // Esperamos los 500ms que tarda en caer y rebotar desde arriba
+            setTimeout(() => {
+                isAnimating = false;
 
-            // Verificar empate
-            if (boardState.every(c => c.every(r => r !== 0))) {
-                gameActive = false;
-                setTimeout(() => showEndGame('¡Empate!'), 400);
-                return;
-            }
+                const winningPieces = checkWin(col, row);
+                if (winningPieces) {
+                    gameActive = false;
+                    playSound('win');
+                    highlightWinningPieces(winningPieces);
+                    setTimeout(() => showEndGame(`¡Jugador ${currentPlayer} Gana!`), 500);
+                    return;
+                }
 
-            // Cambiar turno
-            currentPlayer = currentPlayer === 1 ? 2 : 1;
-            updateUI();
+                if (boardState.every(c => c.every(r => r !== 0))) {
+                    gameActive = false;
+                    setTimeout(() => showEndGame('¡Empate!'), 400);
+                    return;
+                }
+
+                currentPlayer = currentPlayer === 1 ? 2 : 1;
+                updateUI();
+            }, 500);
         }
 
         function updateUI() {
@@ -350,16 +370,15 @@
         function checkWin(c, r) {
             const p = boardState[c][r];
             const directions = [
-                { dc: 1, dr: 0 },  // Horizontal
-                { dc: 0, dr: 1 },  // Vertical
-                { dc: 1, dr: 1 },  // Diagonal /
-                { dc: 1, dr: -1 }  // Diagonal \
+                { dc: 1, dr: 0 },  
+                { dc: 0, dr: 1 },  
+                { dc: 1, dr: 1 },  
+                { dc: 1, dr: -1 }  
             ];
 
             for (const { dc, dr } of directions) {
                 let matches = [{ c, r }];
 
-                // Buscar en sentido positivo
                 let i = 1;
                 while (true) {
                     const nc = c + dc * i;
@@ -370,7 +389,6 @@
                     } else break;
                 }
 
-                // Buscar en sentido negativo
                 i = 1;
                 while (true) {
                     const nc = c - dc * i;
@@ -402,7 +420,6 @@
         resetBtn.addEventListener('click', initGame);
         overlayResetBtn.addEventListener('click', initGame);
 
-        // Iniciar al cargar la página
         initGame();
     </script>
 </body>
